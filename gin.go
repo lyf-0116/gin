@@ -709,7 +709,7 @@ func (engine *Engine) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (engine *Engine) HandleContext(c *Context) {
 	oldIndexValue := c.index
 	oldHandlers := c.handlers
-	c.reset()
+	c.resetHandlers()
 	engine.handleHTTPRequest(c)
 
 	c.index = oldIndexValue
@@ -791,9 +791,12 @@ func (engine *Engine) handleHTTPRequest(c *Context) {
 var mimePlain = []string{MIMEPlain}
 
 func serveError(c *Context, code int, defaultMessage []byte) {
-	c.writermem.status = code
+	c.Writer.WriteHeader(code)
 	c.Next()
 	if c.writermem.Written() {
+		if c.writermem.Status() != code {
+			c.Error(fmt.Errorf("gin: cannot set response status %d; response already written with status %d", code, c.writermem.Status()))
+		}
 		return
 	}
 	if c.writermem.Status() == code {

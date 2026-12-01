@@ -705,6 +705,108 @@ func TestEngineHandleContextManyReEntries(t *testing.T) {
 	assert.Equal(t, int64(expectValue), middlewareCounter)
 }
 
+type handleContextPayload struct {
+	Tenant string `json:"tenant"`
+	Value  string `json:"value"`
+}
+
+func TestEngineHandleContextPreservesKeysAndBody(t *testing.T) {
+	r := New()
+	r.POST("/source", func(c *Context) {
+		c.Set("tenant", "tenant-a")
+
+		var payload handleContextPayload
+		require.NoError(t, c.ShouldBindBodyWithJSON(&payload))
+		require.Equal(t, "tenant-a", payload.Tenant)
+		require.Equal(t, "value-a", payload.Value)
+
+		c.Request.URL.Path = "/target"
+		r.HandleContext(c)
+	})
+	r.POST("/target", func(c *Context) {
+		require.Equal(t, "tenant-a", c.GetString("tenant"))
+
+		// The target uses the regular binder, so Request.Body must have been
+		// restored after ShouldBindBodyWith read it.
+		var payload handleContextPayload
+		require.NoError(t, c.ShouldBindJSON(&payload))
+		require.Equal(t, "tenant-a", payload.Tenant)
+		require.Equal(t, "value-a", payload.Value)
+
+		c.JSON(http.StatusOK, payload)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/source", strings.NewReader(`{"tenant":"tenant-a","value":"value-a"}`))
+	req.Header.Set("Content-Type", MIMEJSON)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.JSONEq(t, `{"tenant":"tenant-a","value":"value-a"}`, w.Body.String())
+}
+
+func TestEngineHandleContextManyReEntriesPreserveBodyCache(t *testing.T) {
+	expectValue := 100
+
+	var payload handleContextPayload
+	var handlerCounter int64
+
+	r := New()
+	r.Use(func(c *Context) {
+		c.Set("tenant", "tenant-a")
+		c.Next()
+	})
+	r.POST("/:count", func(c *Context) {
+		count, err := strconv.Atoi(c.Param("count"))
+		require.NoError(t, err)
+
+		require.Equal(t, "tenant-a", c.GetString("tenant"))
+		require.NoError(t, c.ShouldBindBodyWithJSON(&payload))
+		require.Equal(t, "tenant-a", payload.Tenant)
+		require.Equal(t, "value-a", payload.Value)
+
+		atomic.AddInt64(&handlerCounter, 1)
+		if count > 0 {
+			c.Request.URL.Path = "/" + strconv.Itoa(count-1)
+			r.HandleContext(c)
+		}
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/"+strconv.Itoa(expectValue-1), strings.NewReader(`{"tenant":"tenant-a","value":"value-a"}`))
+	req.Header.Set("Content-Type", MIMEJSON)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, int64(expectValue), handlerCounter)
+}
+
+func TestEngineHandleContextStatusConflictRecorded(t *testing.T) {
+	var status int
+	var contextErrors []string
+
+	r := New()
+	r.Use(func(c *Context) {
+		c.Next()
+		status = c.Writer.Status()
+		contextErrors = c.Errors.Errors()
+	})
+	r.GET("/written", func(c *Context) {
+		c.String(http.StatusOK, "ok")
+		c.Request.URL.Path = "/missing"
+		r.HandleContext(c)
+	})
+
+	w := PerformRequest(r, http.MethodGet, "/written")
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "ok", w.Body.String())
+	assert.Equal(t, http.StatusOK, status)
+	require.Len(t, contextErrors, 1)
+	assert.Contains(t, contextErrors[0], "404")
+	assert.Contains(t, contextErrors[0], "200")
+}
+
 func TestEngineHandleContextPreventsMiddlewareReEntry(t *testing.T) {
 	// given
 	var handlerCounterV1, handlerCounterV2, middlewareCounterV1 int64

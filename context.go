@@ -5,6 +5,7 @@
 package gin
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +92,10 @@ type Context struct {
 	// or PUT body parameters.
 	formCache url.Values
 
+	// bodyBytes caches the request body read by ShouldBindBodyWith so that it can be
+	// reused by later entries of the same request.
+	bodyBytes []byte
+
 	// SameSite allows a server to define a cookie attribute making it impossible for
 	// the browser to send this cookie along with cross-site requests.
 	sameSite http.SameSite
@@ -101,18 +106,31 @@ type Context struct {
 /************************************/
 
 func (c *Context) reset() {
+	c.resetRequest()
+	c.resetHandlers()
+}
+
+// resetRequest clears state that belongs to a single HTTP request.
+func (c *Context) resetRequest() {
+	c.Keys = nil
+	c.Errors = c.Errors[:0]
+	c.Accepted = nil
+	c.queryCache = nil
+	c.formCache = nil
+	c.bodyBytes = nil
+	c.sameSite = 0
+}
+
+// resetHandlers clears state that belongs to a single routing entry. Unlike
+// resetRequest, it preserves request-scoped values such as Keys, Errors and caches
+// when a context is re-entered through HandleContext.
+func (c *Context) resetHandlers() {
 	c.Writer = &c.writermem
 	c.Params = c.Params[:0]
 	c.handlers = nil
 	c.index = -1
 
 	c.fullPath = ""
-	c.Keys = nil
-	c.Errors = c.Errors[:0]
-	c.Accepted = nil
-	c.queryCache = nil
-	c.formCache = nil
-	c.sameSite = 0
 	*c.params = (*c.params)[:0]
 	*c.skippedNodes = (*c.skippedNodes)[:0]
 }
@@ -948,10 +966,13 @@ func (c *Context) ShouldBindWith(obj any, b binding.Binding) error {
 // NOTE: This method reads the body before binding. So you should use
 // ShouldBindWith for better performance if you need to call only once.
 func (c *Context) ShouldBindBodyWith(obj any, bb binding.BindingBody) (err error) {
-	var body []byte
-	if cb, ok := c.Get(BodyBytesKey); ok {
-		if cbb, ok := cb.([]byte); ok {
-			body = cbb
+	body := c.bodyBytes
+	if body == nil {
+		if cb, ok := c.Get(BodyBytesKey); ok {
+			if cbb, ok := cb.([]byte); ok {
+				body = cbb
+				c.bodyBytes = cbb
+			}
 		}
 	}
 	if body == nil {
@@ -959,8 +980,10 @@ func (c *Context) ShouldBindBodyWith(obj any, bb binding.BindingBody) (err error
 		if err != nil {
 			return err
 		}
+		c.bodyBytes = body
 		c.Set(BodyBytesKey, body)
 	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	return bb.BindBody(body, obj)
 }
 
