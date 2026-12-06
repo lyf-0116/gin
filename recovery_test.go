@@ -196,6 +196,36 @@ func TestPanicInHandlerRecordsError(t *testing.T) {
 	}
 }
 
+// TestPanicAfterResponseWritten asserts that when a handler panics after the
+// response was already (partially) written, the recovery middleware records
+// the error but does not attempt to rewrite the status code or body.
+func TestPanicAfterResponseWritten(t *testing.T) {
+	buffer := new(strings.Builder)
+	router := New()
+
+	var recoveredErrors errorMsgs
+	router.Use(func(c *Context) {
+		c.Next()
+		recoveredErrors = c.Errors
+	})
+	router.Use(RecoveryWithWriter(buffer))
+	router.GET("/stream", func(c *Context) {
+		c.String(http.StatusOK, "partial data")
+		panic("stream broke mid-flight")
+	})
+
+	w := PerformRequest(router, http.MethodGet, "/stream")
+
+	// The status code was already on the wire and cannot be changed to 500.
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "partial data", w.Body.String())
+	// The panic is still recorded for logging and reconciliation.
+	if assert.Len(t, recoveredErrors, 1) {
+		assert.EqualError(t, recoveredErrors[0], "stream broke mid-flight")
+	}
+	assert.Contains(t, buffer.String(), "panic recovered")
+}
+
 func TestCustomRecoveryWithWriter(t *testing.T) {
 	errBuffer := new(strings.Builder)
 	buffer := new(strings.Builder)

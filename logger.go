@@ -209,13 +209,21 @@ func ErrorLogger() HandlerFunc {
 }
 
 // ErrorLoggerT returns a HandlerFunc for a given error type.
+//
+// The collected errors are written to the response only when no response
+// body has been written yet. A response body can be written exactly once:
+// if the handler already started the body (Context.Writer.Size() > 0),
+// appending the errors would corrupt the response (e.g. two concatenated
+// JSON documents), so they are left in Context.Errors where the Logger
+// middleware still reports them.
 func ErrorLoggerT(typ ErrorType) HandlerFunc {
 	return func(c *Context) {
 		c.Next()
 		errors := c.Errors.ByType(typ)
-		if len(errors) > 0 {
-			c.JSON(-1, errors)
+		if len(errors) == 0 || c.Writer.Size() > 0 {
+			return
 		}
+		c.JSON(-1, errors)
 	}
 }
 
@@ -299,7 +307,10 @@ func LoggerWithConfig(conf LoggerConfig) HandlerFunc {
 		param.ClientIP = c.ClientIP()
 		param.Method = c.Request.Method
 		param.StatusCode = c.Writer.Status()
-		param.ErrorMessage = c.Errors.ByType(ErrorTypePrivate).String()
+		// Report all collected errors, not only private ones: binding and
+		// render failures (ErrorTypeBind, ErrorTypeRender) would otherwise
+		// leave the error column empty even though the request failed.
+		param.ErrorMessage = c.Errors.String()
 
 		param.BodySize = c.Writer.Size()
 

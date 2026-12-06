@@ -112,6 +112,13 @@ func defaultHandleRecovery(c *Context, err any) {
 		e = fmt.Errorf("%v", err)
 	}
 	c.Error(e) //nolint: errcheck
+	if c.Writer.Written() {
+		// The response (status line and headers, possibly part of the body)
+		// is already on the wire, so the status code can no longer be
+		// changed to 500. Only record the error and stop the handler chain.
+		c.Abort()
+		return
+	}
 	c.AbortWithStatus(http.StatusInternalServerError)
 }
 

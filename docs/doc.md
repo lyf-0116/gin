@@ -574,6 +574,26 @@ func main() {
 }
 ```
 
+### Errors and an already-written response
+
+A response body can only be written once. Gin applies the following rules
+once a handler has started writing the response:
+
+- `ErrorLogger()`/`ErrorLoggerT()` writes the collected `c.Errors` as JSON
+  only if no response body bytes have been written yet
+  (`c.Writer.Size() == 0`). If the handler already started the body, the
+  errors are not appended (appending them would corrupt the response, e.g.
+  two concatenated JSON documents) and remain available in `c.Errors`.
+- `Recovery()` still recovers a panic that happens after the response was
+  (partially) written — for example mid-stream — but it cannot change the
+  status code anymore. The error is recorded in `c.Errors` and the handler
+  chain is aborted; the client keeps the original status code with the
+  truncated body.
+- The `Logger()` middleware reports all collected errors (including binding
+  failures recorded by `c.Bind`/`MustBindWith` as `ErrorTypeBind`) in the
+  error column of the access log, regardless of whether they could still be
+  written to the response.
+
 ### Using BasicAuth() middleware
 
 ```go

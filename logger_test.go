@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -397,7 +398,57 @@ func TestErrorLogger(t *testing.T) {
 
 	w = PerformRequest(router, http.MethodGet, "/print")
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
-	assert.Equal(t, "hola!{\"error\":\"this is an error\"}", w.Body.String())
+	// The handler already started the response body, so the error middleware
+	// must not append a second document; the error stays in c.Errors.
+	assert.Equal(t, "hola!", w.Body.String())
+}
+
+func TestErrorLoggerWritesErrorsOnlyWhenBodyNotStarted(t *testing.T) {
+	router := New()
+	router.Use(ErrorLogger())
+	// Headers written but no body yet: the errors may still be written.
+	router.GET("/headers-only", func(c *Context) {
+		c.Error(errors.New("this is an error")) //nolint: errcheck
+		c.Status(http.StatusBadGateway)
+		c.Writer.WriteHeaderNow()
+	})
+	// Body already started: the errors must not corrupt the response.
+	router.GET("/body-started", func(c *Context) {
+		c.Error(errors.New("this is an error")) //nolint: errcheck
+		c.String(http.StatusOK, "partial")
+	})
+
+	w := PerformRequest(router, http.MethodGet, "/headers-only")
+	assert.Equal(t, http.StatusBadGateway, w.Code)
+	assert.JSONEq(t, "{\"error\":\"this is an error\"}", w.Body.String())
+
+	w = PerformRequest(router, http.MethodGet, "/body-started")
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "partial", w.Body.String())
+}
+
+func TestLoggerReportsBindErrors(t *testing.T) {
+	buffer := new(strings.Builder)
+	router := New()
+	router.Use(LoggerWithWriter(buffer))
+	type login struct {
+		Password string `binding:"required"`
+	}
+	router.POST("/login", func(c *Context) {
+		var form login
+		// Bind aborts with 400 and records an ErrorTypeBind error.
+		_ = c.Bind(&form)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	// The access log must carry the bind failure reason, not an empty column.
+	assert.Contains(t, buffer.String(), "400")
+	assert.Contains(t, buffer.String(), "Field validation for 'Password'")
 }
 
 func TestLoggerWithWriterSkippingPaths(t *testing.T) {
